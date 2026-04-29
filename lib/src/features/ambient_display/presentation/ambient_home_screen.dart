@@ -1447,24 +1447,39 @@ class _TemplateStoreCard extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  Row(
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    runSpacing: 8,
+                    spacing: 8,
                     children: <Widget>[
-                      Text(
-                        template.priceLabel,
-                        style: TextStyle(
-                          color: template.accentColor,
-                          fontWeight: FontWeight.w800,
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(minWidth: 64),
+                        child: Text(
+                          template.priceLabel,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: template.accentColor,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
-                      const Spacer(),
-                      FilledButton(
-                        onPressed: selected ? null : onApply,
-                        child: Text(
-                          selected
-                              ? '적용 중'
-                              : template.isAvailable
-                              ? '적용'
-                              : '준비 중',
+                      SizedBox(
+                        height: 40,
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(70, 40),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          onPressed: selected ? null : onApply,
+                          child: Text(
+                            selected
+                                ? '적용 중'
+                                : template.isAvailable
+                                ? '적용'
+                                : '준비 중',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
                     ],
