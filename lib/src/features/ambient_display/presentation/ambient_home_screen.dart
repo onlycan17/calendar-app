@@ -1,0 +1,1986 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
+import 'package:photo_manager/photo_manager.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../../ambient_display/domain/ambient_settings.dart';
+import '../../ambient_display/domain/display_mode.dart';
+import '../../calendar_sync/application/calendar_sync_controller.dart';
+import '../../calendar_sync/domain/calendar_models.dart';
+import '../../media_library/application/media_library_controller.dart';
+import '../../settings/application/settings_controller.dart';
+import '../../templates/domain/calendar_template.dart';
+
+class AmbientHomeScreen extends ConsumerStatefulWidget {
+  const AmbientHomeScreen({super.key});
+
+  @override
+  ConsumerState<AmbientHomeScreen> createState() => _AmbientHomeScreenState();
+}
+
+class _AmbientHomeScreenState extends ConsumerState<AmbientHomeScreen> {
+  Timer? _clockTimer;
+  Timer? _slideTimer;
+  DateTime _now = DateTime.now();
+  int _slideIndex = 0;
+  int _lastSlideInterval = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_setWakelock(enabled: true));
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) {
+        setState(() => _now = DateTime.now());
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _clockTimer?.cancel();
+    _slideTimer?.cancel();
+    unawaited(_setWakelock(enabled: false));
+    super.dispose();
+  }
+
+  Future<void> _setWakelock({required bool enabled}) async {
+    try {
+      await WakelockPlus.toggle(enable: enabled);
+    } catch (_) {
+      // Some test and preview environments do not provide a wakelock channel.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings =
+        ref.watch(ambientSettingsProvider).valueOrNull ??
+        const AmbientSettings.defaults();
+    final mediaState = ref.watch(mediaLibraryControllerProvider);
+    final events =
+        ref.watch(calendarEventsProvider).valueOrNull ??
+        const <CalendarEventSnapshot>[];
+    final syncState = ref.watch(calendarSyncControllerProvider);
+    final appliedAssets = mediaState.appliedAssets;
+
+    _configureSlideTimer(settings.slideIntervalSeconds, appliedAssets);
+
+    return Scaffold(
+      body: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          _PhotoBackdrop(
+            assets: appliedAssets,
+            slideIndex: _slideIndex,
+            isLoading: mediaState.isLoading,
+            templateId: settings.templateId,
+          ),
+          const _AmbientScrim(),
+          SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isWide = constraints.maxWidth >= 720;
+                return Padding(
+                  padding: EdgeInsets.all(isWide ? 28 : 16),
+                  child: Column(
+                    children: <Widget>[
+                      _TopBar(
+                        settings: settings,
+                        syncState: syncState,
+                        mediaState: mediaState,
+                        onModeChanged: (mode) {
+                          ref
+                              .read(settingsControllerProvider.notifier)
+                              .setDisplayMode(mode, settings);
+                        },
+                        onPickAlbum: () => _showPhotoSourceSheet(context),
+                        onOpenStore: () => _showTemplateStoreSheet(context),
+                        onAddEvent: () => _showCreateEventSheet(context),
+                        onSettings: () => _showSettingsSheet(context, settings),
+                        onSync: () => ref
+                            .read(calendarSyncControllerProvider.notifier)
+                            .syncEvents(),
+                        onSignIn: () => ref
+                            .read(calendarSyncControllerProvider.notifier)
+                            .signIn(),
+                        onAuthorize: () => ref
+                            .read(calendarSyncControllerProvider.notifier)
+                            .requestCalendarAuthorization(),
+                      ),
+                      const SizedBox(height: 18),
+                      Expanded(
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 320),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          child: switch (settings.displayMode) {
+                            DisplayMode.ambientClock => _AmbientClockView(
+                              key: const ValueKey(DisplayMode.ambientClock),
+                              now: _now,
+                              settings: settings,
+                              events: _eventsForDay(events, _now),
+                              isWide: isWide,
+                            ),
+                            DisplayMode.calendarFrame => _CalendarFrameView(
+                              key: const ValueKey(DisplayMode.calendarFrame),
+                              now: _now,
+                              events: events,
+                              isWide: isWide,
+                            ),
+                            DisplayMode.memoryTimeline => _MemoryTimelineView(
+                              key: const ValueKey(DisplayMode.memoryTimeline),
+                              now: _now,
+                              events: _eventsForDay(events, _now),
+                              isWide: isWide,
+                            ),
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      _StatusStrip(
+                        mediaState: mediaState,
+                        syncState: syncState,
+                        eventCount: events.length,
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _configureSlideTimer(int seconds, List<AssetEntity> assets) {
+    if (_lastSlideInterval == seconds && _slideTimer != null) {
+      return;
+    }
+    _lastSlideInterval = seconds;
+    _slideTimer?.cancel();
+    _slideTimer = Timer.periodic(Duration(seconds: seconds), (_) {
+      if (!mounted || assets.isEmpty) {
+        return;
+      }
+      setState(() => _slideIndex = (_slideIndex + 1) % assets.length);
+    });
+  }
+
+  List<CalendarEventSnapshot> _eventsForDay(
+    List<CalendarEventSnapshot> events,
+    DateTime day,
+  ) {
+    return events
+        .where((event) {
+          return event.startsAt.year == day.year &&
+              event.startsAt.month == day.month &&
+              event.startsAt.day == day.day;
+        })
+        .toList(growable: false);
+  }
+
+  Future<void> _showPhotoSourceSheet(BuildContext context) {
+    final controller = ref.read(mediaLibraryControllerProvider.notifier);
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFF101414),
+      builder: (context) {
+        final mediaState = ref.watch(mediaLibraryControllerProvider);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text('사진 적용', style: Theme.of(context).textTheme.headlineSmall),
+                const SizedBox(height: 10),
+                if (!mediaState.hasAccess)
+                  _PermissionPrompt(
+                    onRequest: controller.load,
+                    onSettings: controller.openSettings,
+                  )
+                else ...<Widget>[
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: mediaState.assets.isEmpty
+                              ? null
+                              : () {
+                                  Navigator.of(context).pop();
+                                  _showPhotoPickerSheet(context);
+                                },
+                          icon: const Icon(Icons.checklist_rtl),
+                          label: Text(
+                            mediaState.selectedAssetIds.isEmpty
+                                ? '사진 직접 선택'
+                                : '${mediaState.selectedAssetIds.length}장 선택됨',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: mediaState.selectedAssetIds.isEmpty
+                            ? null
+                            : controller.clearSelectedPhotos,
+                        icon: const Icon(Icons.select_all_outlined),
+                        label: const Text('앨범 전체'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: mediaState.albums.length,
+                      separatorBuilder: (_, __) => Divider(
+                        color: Colors.white.withValues(alpha: 0.08),
+                        height: 1,
+                      ),
+                      itemBuilder: (context, index) {
+                        final album = mediaState.albums[index];
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.photo_library_outlined),
+                          title: Text(album.name),
+                          subtitle: FutureBuilder<int>(
+                            future: album.assetCountAsync,
+                            builder: (context, snapshot) {
+                              final count = snapshot.data;
+                              return Text(
+                                count == null ? '사진 수 확인 중' : '$count개의 사진',
+                              );
+                            },
+                          ),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () async {
+                            await controller.selectAlbum(album);
+                            if (context.mounted) {
+                              Navigator.of(context).pop();
+                              _showPhotoPickerSheet(context);
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _showPhotoPickerSheet(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFF101414),
+      builder: (context) => const _PhotoPickerSheet(),
+    );
+  }
+
+  Future<void> _showTemplateStoreSheet(BuildContext context) {
+    final settings =
+        ref.read(ambientSettingsProvider).valueOrNull ??
+        const AmbientSettings.defaults();
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFF101414),
+      builder: (context) => _TemplateStoreSheet(settings: settings),
+    );
+  }
+
+  Future<void> _showSettingsSheet(
+    BuildContext context,
+    AmbientSettings settings,
+  ) {
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFF101414),
+      builder: (context) {
+        return _SettingsSheet(settings: settings);
+      },
+    );
+  }
+
+  Future<void> _showCreateEventSheet(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFF101414),
+      builder: (context) {
+        return const _CreateEventSheet();
+      },
+    );
+  }
+}
+
+class _PhotoBackdrop extends ConsumerWidget {
+  const _PhotoBackdrop({
+    required this.assets,
+    required this.slideIndex,
+    required this.isLoading,
+    required this.templateId,
+  });
+
+  final List<AssetEntity> assets;
+  final int slideIndex;
+  final bool isLoading;
+  final CalendarTemplateId templateId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (templateId == CalendarTemplateId.sunsetField) {
+      return const _SunsetFieldTemplateBackdrop();
+    }
+
+    if (assets.isEmpty) {
+      return _FallbackBackdrop(isLoading: isLoading);
+    }
+
+    final asset = assets[slideIndex % assets.length];
+    final image = ref.watch(assetThumbnailProvider(asset.id));
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 700),
+      child: KeyedSubtree(
+        key: ValueKey(asset.id),
+        child: image.when(
+          data: (bytes) {
+            if (bytes == null) {
+              return _FallbackBackdrop(isLoading: isLoading);
+            }
+            return _MemoryImageBackdrop(bytes: bytes);
+          },
+          loading: () => _FallbackBackdrop(isLoading: true),
+          error: (_, __) => _FallbackBackdrop(isLoading: false),
+        ),
+      ),
+    );
+  }
+}
+
+class _SunsetFieldTemplateBackdrop extends StatefulWidget {
+  const _SunsetFieldTemplateBackdrop();
+
+  @override
+  State<_SunsetFieldTemplateBackdrop> createState() =>
+      _SunsetFieldTemplateBackdropState();
+}
+
+class _SunsetFieldTemplateBackdropState
+    extends State<_SunsetFieldTemplateBackdrop>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 18),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return CustomPaint(
+          painter: _SunsetFieldPainter(progress: _controller.value),
+          child: const SizedBox.expand(),
+        );
+      },
+    );
+  }
+}
+
+class _SunsetFieldPainter extends CustomPainter {
+  const _SunsetFieldPainter({required this.progress});
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final skyPaint = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[
+          Color(0xFF573C8D),
+          Color(0xFFE56D68),
+          Color(0xFFFFC46F),
+          Color(0xFF4F8D5F),
+        ],
+        stops: <double>[0, 0.42, 0.68, 1],
+      ).createShader(rect);
+    canvas.drawRect(rect, skyPaint);
+
+    _drawSun(canvas, size);
+    _drawClouds(canvas, size);
+    _drawHills(canvas, size);
+    _drawField(canvas, size);
+    _drawFireflies(canvas, size);
+  }
+
+  void _drawSun(Canvas canvas, Size size) {
+    final center = Offset(size.width * 0.76, size.height * 0.34);
+    final radius = size.shortestSide * 0.13;
+    final glowPaint = Paint()
+      ..shader = RadialGradient(
+        colors: <Color>[
+          const Color(0xFFFFF1A8).withValues(alpha: 0.72),
+          const Color(0xFFFFA35E).withValues(alpha: 0.24),
+          Colors.transparent,
+        ],
+      ).createShader(Rect.fromCircle(center: center, radius: radius * 3));
+    canvas.drawCircle(center, radius * 3, glowPaint);
+    canvas.drawCircle(center, radius, Paint()..color = const Color(0xFFFFE088));
+  }
+
+  void _drawClouds(Canvas canvas, Size size) {
+    final cloudPaint = Paint()..color = Colors.white.withValues(alpha: 0.22);
+    for (var i = 0; i < 4; i += 1) {
+      final baseX = ((progress + i * 0.27) % 1.0) * (size.width + 220) - 140;
+      final y = size.height * (0.16 + i * 0.065);
+      final scale = 0.7 + i * 0.12;
+      final path = Path()
+        ..addOval(Rect.fromCircle(center: Offset(baseX, y), radius: 34 * scale))
+        ..addOval(
+          Rect.fromCircle(
+            center: Offset(baseX + 42 * scale, y - 10 * scale),
+            radius: 44 * scale,
+          ),
+        )
+        ..addOval(
+          Rect.fromCircle(
+            center: Offset(baseX + 92 * scale, y),
+            radius: 32 * scale,
+          ),
+        );
+      canvas.drawPath(path, cloudPaint);
+    }
+  }
+
+  void _drawHills(Canvas canvas, Size size) {
+    final farHill = Path()
+      ..moveTo(0, size.height * 0.65)
+      ..quadraticBezierTo(
+        size.width * 0.28,
+        size.height * 0.5,
+        size.width * 0.58,
+        size.height * 0.63,
+      )
+      ..quadraticBezierTo(
+        size.width * 0.78,
+        size.height * 0.72,
+        size.width,
+        size.height * 0.58,
+      )
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(farHill, Paint()..color = const Color(0xFF497752));
+
+    final nearHill = Path()
+      ..moveTo(0, size.height * 0.76)
+      ..quadraticBezierTo(
+        size.width * 0.24,
+        size.height * 0.62,
+        size.width * 0.54,
+        size.height * 0.73,
+      )
+      ..quadraticBezierTo(
+        size.width * 0.78,
+        size.height * 0.84,
+        size.width,
+        size.height * 0.7,
+      )
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(nearHill, Paint()..color = const Color(0xFF315E3E));
+  }
+
+  void _drawField(Canvas canvas, Size size) {
+    final basePaint = Paint()
+      ..shader =
+          const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: <Color>[Color(0xFF4B8C43), Color(0xFF173A28)],
+          ).createShader(
+            Rect.fromLTWH(
+              0,
+              size.height * 0.68,
+              size.width,
+              size.height * 0.32,
+            ),
+          );
+    canvas.drawRect(
+      Rect.fromLTWH(0, size.height * 0.68, size.width, size.height * 0.32),
+      basePaint,
+    );
+
+    final bladePaint = Paint()
+      ..color = const Color(0xFFB7D96A).withValues(alpha: 0.45)
+      ..strokeWidth = 1.2
+      ..strokeCap = StrokeCap.round;
+    final rows = 8;
+    for (var row = 0; row < rows; row += 1) {
+      final y = size.height * (0.72 + row * 0.035);
+      final step = 18.0 + row * 3;
+      final sway = math.sin(progress * math.pi * 2 + row) * (5 + row);
+      for (var x = -20.0; x < size.width + 20; x += step) {
+        canvas.drawLine(
+          Offset(x, y + row * 6),
+          Offset(x + sway, y - 18 - row * 1.8),
+          bladePaint,
+        );
+      }
+    }
+  }
+
+  void _drawFireflies(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFFFF3A5).withValues(alpha: 0.5);
+    for (var i = 0; i < 18; i += 1) {
+      final phase = progress * math.pi * 2 + i * 1.7;
+      final x = (i * 73 % size.width) + math.sin(phase) * 18;
+      final y = size.height * (0.55 + (i % 6) * 0.055) + math.cos(phase) * 10;
+      canvas.drawCircle(Offset(x, y), 1.5 + math.sin(phase).abs(), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SunsetFieldPainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
+
+class _MemoryImageBackdrop extends StatelessWidget {
+  const _MemoryImageBackdrop({required this.bytes});
+
+  final Uint8List bytes;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 1, end: 1.055),
+      duration: const Duration(seconds: 18),
+      curve: Curves.easeInOut,
+      builder: (context, scale, child) {
+        return Transform.scale(scale: scale, child: child);
+      },
+      child: Image.memory(
+        bytes,
+        width: double.infinity,
+        height: double.infinity,
+        fit: BoxFit.cover,
+        filterQuality: FilterQuality.medium,
+      ),
+    );
+  }
+}
+
+class _FallbackBackdrop extends StatelessWidget {
+  const _FallbackBackdrop({required this.isLoading});
+
+  final bool isLoading;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[
+            Color(0xFF263B3A),
+            Color(0xFF4A3D58),
+            Color(0xFF151919),
+          ],
+        ),
+      ),
+      child: Center(
+        child: AnimatedOpacity(
+          duration: const Duration(milliseconds: 240),
+          opacity: isLoading ? 1 : 0.68,
+          child: const Icon(Icons.photo_size_select_actual_outlined, size: 64),
+        ),
+      ),
+    );
+  }
+}
+
+class _AmbientScrim extends StatelessWidget {
+  const _AmbientScrim();
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[
+            Colors.black.withValues(alpha: 0.44),
+            Colors.black.withValues(alpha: 0.16),
+            Colors.black.withValues(alpha: 0.62),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TopBar extends StatelessWidget {
+  const _TopBar({
+    required this.settings,
+    required this.syncState,
+    required this.mediaState,
+    required this.onModeChanged,
+    required this.onPickAlbum,
+    required this.onOpenStore,
+    required this.onAddEvent,
+    required this.onSettings,
+    required this.onSync,
+    required this.onSignIn,
+    required this.onAuthorize,
+  });
+
+  final AmbientSettings settings;
+  final CalendarSyncState syncState;
+  final MediaLibraryState mediaState;
+  final ValueChanged<DisplayMode> onModeChanged;
+  final VoidCallback onPickAlbum;
+  final VoidCallback onOpenStore;
+  final VoidCallback onAddEvent;
+  final VoidCallback onSettings;
+  final VoidCallback onSync;
+  final VoidCallback onSignIn;
+  final VoidCallback onAuthorize;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: BackdropFilterPanel(
+        child: Row(
+          children: <Widget>[
+            const Icon(Icons.auto_awesome, size: 22),
+            const SizedBox(width: 10),
+            const Text('Living Calendar'),
+            const Spacer(),
+            SegmentedButton<DisplayMode>(
+              showSelectedIcon: false,
+              style: ButtonStyle(
+                visualDensity: VisualDensity.compact,
+                shape: WidgetStatePropertyAll(
+                  RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
+              segments: DisplayMode.values
+                  .map((mode) {
+                    return ButtonSegment<DisplayMode>(
+                      value: mode,
+                      icon: Icon(_modeIcon(mode), size: 18),
+                      tooltip: mode.label,
+                    );
+                  })
+                  .toList(growable: false),
+              selected: <DisplayMode>{settings.displayMode},
+              onSelectionChanged: (selection) => onModeChanged(selection.first),
+            ),
+            const SizedBox(width: 8),
+            Tooltip(
+              message: '템플릿 스토어',
+              child: IconButton(
+                onPressed: onOpenStore,
+                icon: const Icon(Icons.storefront_outlined),
+              ),
+            ),
+            Tooltip(
+              message: '앨범 선택',
+              child: IconButton(
+                onPressed: onPickAlbum,
+                icon: Icon(
+                  mediaState.hasAccess
+                      ? Icons.photo_library_outlined
+                      : Icons.photo_library,
+                ),
+              ),
+            ),
+            Tooltip(
+              message: '일정 추가',
+              child: IconButton(
+                onPressed: onAddEvent,
+                icon: const Icon(Icons.add_circle_outline),
+              ),
+            ),
+            Tooltip(
+              message: syncState.isSignedIn
+                  ? syncState.hasCalendarAuthorization
+                        ? 'Google 일정 새로고침'
+                        : 'Google Calendar 권한 허용'
+                  : 'Google 로그인',
+              child: IconButton(
+                onPressed: syncState.isSignedIn
+                    ? syncState.hasCalendarAuthorization
+                          ? onSync
+                          : onAuthorize
+                    : onSignIn,
+                icon: syncState.isSyncing
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.event_available_outlined),
+              ),
+            ),
+            Tooltip(
+              message: '표시 설정',
+              child: IconButton(
+                onPressed: onSettings,
+                icon: const Icon(Icons.tune),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  IconData _modeIcon(DisplayMode mode) {
+    return switch (mode) {
+      DisplayMode.ambientClock => Icons.schedule,
+      DisplayMode.calendarFrame => Icons.calendar_month_outlined,
+      DisplayMode.memoryTimeline => Icons.timeline,
+    };
+  }
+}
+
+class _AmbientClockView extends StatelessWidget {
+  const _AmbientClockView({
+    super.key,
+    required this.now,
+    required this.settings,
+    required this.events,
+    required this.isWide,
+  });
+
+  final DateTime now;
+  final AmbientSettings settings;
+  final List<CalendarEventSnapshot> events;
+  final bool isWide;
+
+  @override
+  Widget build(BuildContext context) {
+    final timeFormat = DateFormat(settings.use24HourClock ? 'HH:mm' : 'h:mm a');
+    final dateFormat = DateFormat('EEEE, MMMM d', 'en_US');
+    final clock = Column(
+      crossAxisAlignment: isWide
+          ? CrossAxisAlignment.start
+          : CrossAxisAlignment.center,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: <Widget>[
+        Text(
+          timeFormat.format(now),
+          style: Theme.of(context).textTheme.displayLarge?.copyWith(
+            fontSize: isWide ? 104 : 76,
+            color: Colors.white,
+            shadows: const <Shadow>[
+              Shadow(color: Colors.black54, blurRadius: 30),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          dateFormat.format(now),
+          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+            color: Colors.white.withValues(alpha: 0.88),
+          ),
+        ),
+      ],
+    );
+
+    final schedule = _EventGlassList(events: events.take(3).toList());
+    if (!isWide) {
+      return Column(
+        children: <Widget>[
+          Expanded(child: Center(child: clock)),
+          schedule,
+        ],
+      );
+    }
+    return Row(
+      children: <Widget>[
+        Expanded(flex: 3, child: clock),
+        const SizedBox(width: 24),
+        Expanded(
+          flex: 2,
+          child: Align(alignment: Alignment.center, child: schedule),
+        ),
+      ],
+    );
+  }
+}
+
+class _CalendarFrameView extends StatelessWidget {
+  const _CalendarFrameView({
+    super.key,
+    required this.now,
+    required this.events,
+    required this.isWide,
+  });
+
+  final DateTime now;
+  final List<CalendarEventSnapshot> events;
+  final bool isWide;
+
+  @override
+  Widget build(BuildContext context) {
+    final monthStart = DateTime(now.year, now.month);
+    final leadingDays = monthStart.weekday % 7;
+    final gridStart = monthStart.subtract(Duration(days: leadingDays));
+    final days = List<DateTime>.generate(
+      42,
+      (index) =>
+          DateTime(gridStart.year, gridStart.month, gridStart.day + index),
+    );
+
+    return Align(
+      alignment: isWide ? Alignment.centerRight : Alignment.center,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: isWide ? 760 : 520),
+        child: BackdropFilterPanel(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Text(
+                    DateFormat('MMMM yyyy').format(now),
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                  const Spacer(),
+                  Text(
+                    '${events.length} events',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.68),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children:
+                    const <String>[
+                          'Sun',
+                          'Mon',
+                          'Tue',
+                          'Wed',
+                          'Thu',
+                          'Fri',
+                          'Sat',
+                        ]
+                        .map(
+                          (day) => Expanded(
+                            child: Center(
+                              child: Text(
+                                day,
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                        .toList(growable: false),
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: GridView.builder(
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: days.length,
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 7,
+                    mainAxisSpacing: 6,
+                    crossAxisSpacing: 6,
+                  ),
+                  itemBuilder: (context, index) {
+                    final day = days[index];
+                    final dayEvents = _eventsOn(events, day);
+                    return _CalendarDayTile(
+                      day: day,
+                      isCurrentMonth: day.month == now.month,
+                      isToday: _isSameDay(day, now),
+                      eventCount: dayEvents.length,
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CalendarDayTile extends StatelessWidget {
+  const _CalendarDayTile({
+    required this.day,
+    required this.isCurrentMonth,
+    required this.isToday,
+    required this.eventCount,
+  });
+
+  final DateTime day;
+  final bool isCurrentMonth;
+  final bool isToday;
+  final int eventCount;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      decoration: BoxDecoration(
+        color: isToday
+            ? const Color(0xFF8FE3CF).withValues(alpha: 0.24)
+            : Colors.white.withValues(alpha: isCurrentMonth ? 0.08 : 0.03),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isToday
+              ? const Color(0xFF8FE3CF)
+              : Colors.white.withValues(alpha: 0.07),
+        ),
+      ),
+      padding: const EdgeInsets.all(7),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            '${day.day}',
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              color: Colors.white.withValues(alpha: isCurrentMonth ? 1 : 0.35),
+            ),
+          ),
+          const Spacer(),
+          if (eventCount > 0)
+            Wrap(
+              spacing: 3,
+              children: List<Widget>.generate(
+                eventCount.clamp(1, 3),
+                (_) => Container(
+                  width: 5,
+                  height: 5,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF8FE3CF),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MemoryTimelineView extends StatelessWidget {
+  const _MemoryTimelineView({
+    super.key,
+    required this.now,
+    required this.events,
+    required this.isWide,
+  });
+
+  final DateTime now;
+  final List<CalendarEventSnapshot> events;
+  final bool isWide;
+
+  @override
+  Widget build(BuildContext context) {
+    final slots = <String, String>{
+      '아침': '느리게 시작하는 시간',
+      '낮': '가장 또렷한 일정',
+      '저녁': '오늘을 정리하는 흐름',
+      '밤': '내일을 준비하는 장면',
+    };
+    return Align(
+      alignment: isWide ? Alignment.centerLeft : Alignment.center,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 680),
+        child: BackdropFilterPanel(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                'Today Flow',
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                DateFormat('MMMM d, EEEE').format(now),
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.7)),
+              ),
+              const SizedBox(height: 22),
+              Expanded(
+                child: ListView.separated(
+                  itemCount: slots.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                  itemBuilder: (context, index) {
+                    final label = slots.keys.elementAt(index);
+                    final description = slots.values.elementAt(index);
+                    final event = index < events.length ? events[index] : null;
+                    return _TimelineRow(
+                      label: label,
+                      description: description,
+                      event: event,
+                      isActive: _slotIsActive(index, now.hour),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _slotIsActive(int index, int hour) {
+    return switch (index) {
+      0 => hour < 11,
+      1 => hour >= 11 && hour < 17,
+      2 => hour >= 17 && hour < 21,
+      _ => hour >= 21,
+    };
+  }
+}
+
+class _TimelineRow extends StatelessWidget {
+  const _TimelineRow({
+    required this.label,
+    required this.description,
+    required this.event,
+    required this.isActive,
+  });
+
+  final String label;
+  final String description;
+  final CalendarEventSnapshot? event;
+  final bool isActive;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: isActive ? 0.16 : 0.07),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isActive
+              ? const Color(0xFF8FE3CF).withValues(alpha: 0.7)
+              : Colors.white.withValues(alpha: 0.08),
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 10,
+            height: 46,
+            decoration: BoxDecoration(
+              color: isActive
+                  ? const Color(0xFF8FE3CF)
+                  : Colors.white.withValues(alpha: 0.24),
+              borderRadius: BorderRadius.circular(8),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(label, style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 5),
+                Text(
+                  event == null
+                      ? description
+                      : '${DateFormat('HH:mm').format(event!.startsAt)}  ${event!.title}',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.72)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EventGlassList extends StatelessWidget {
+  const _EventGlassList({required this.events});
+
+  final List<CalendarEventSnapshot> events;
+
+  @override
+  Widget build(BuildContext context) {
+    return BackdropFilterPanel(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(Icons.event_note_outlined, size: 18),
+              const SizedBox(width: 8),
+              Text('오늘의 일정', style: Theme.of(context).textTheme.titleMedium),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (events.isEmpty)
+            Text(
+              '오늘은 비어 있습니다.',
+              style: TextStyle(color: Colors.white.withValues(alpha: 0.7)),
+            )
+          else
+            ...events.map(
+              (event) => Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Row(
+                  children: <Widget>[
+                    Text(
+                      event.isPending
+                          ? '대기'
+                          : DateFormat('HH:mm').format(event.startsAt),
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(event.title, overflow: TextOverflow.ellipsis),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatusStrip extends StatelessWidget {
+  const _StatusStrip({
+    required this.mediaState,
+    required this.syncState,
+    required this.eventCount,
+  });
+
+  final MediaLibraryState mediaState;
+  final CalendarSyncState syncState;
+  final int eventCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final message =
+        syncState.message ??
+        mediaState.message ??
+        (mediaState.assets.isEmpty
+            ? '앨범을 선택하면 사진 슬라이드가 시작됩니다.'
+            : mediaState.selectedAssetIds.isEmpty
+            ? '앨범 전체 사진을 캘린더 배경으로 채우는 중입니다. 일정 $eventCount개'
+            : '${mediaState.selectedAssetIds.length}장의 선택 사진을 캘린더 배경으로 채우는 중입니다.');
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: BackdropFilterPanel(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              syncState.isSyncing || mediaState.isLoading
+                  ? Icons.sync
+                  : Icons.info_outline,
+              size: 18,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                message,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.76)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsSheet extends ConsumerWidget {
+  const _SettingsSheet({required this.settings});
+
+  final AmbientSettings settings;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(settingsControllerProvider.notifier);
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text('표시 설정', style: Theme.of(context).textTheme.headlineSmall),
+            const SizedBox(height: 14),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('24시간제'),
+              value: settings.use24HourClock,
+              onChanged: (value) =>
+                  controller.setUse24HourClock(value, settings),
+            ),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('화면 계속 켜두기'),
+              value: settings.keepScreenAwake,
+              onChanged: (value) =>
+                  controller.setKeepScreenAwake(value, settings),
+            ),
+            const SizedBox(height: 8),
+            Text('사진 전환 간격: ${settings.slideIntervalSeconds}초'),
+            Slider(
+              min: 8,
+              max: 60,
+              divisions: 13,
+              value: settings.slideIntervalSeconds.toDouble(),
+              onChanged: (value) {
+                controller.setSlideInterval(value.round(), settings);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TemplateStoreSheet extends ConsumerWidget {
+  const _TemplateStoreSheet({required this.settings});
+
+  final AmbientSettings settings;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.82,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      '템플릿 스토어',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                  ),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      child: Text('Premium'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '유료 템플릿을 모아두는 공간입니다. 지금은 Sunset Field를 먼저 적용할 수 있습니다.',
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.68)),
+              ),
+              const SizedBox(height: 16),
+              Expanded(
+                child: GridView.builder(
+                  itemCount: calendarTemplates.length,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: MediaQuery.sizeOf(context).width >= 720
+                        ? 2
+                        : 1,
+                    mainAxisExtent: 190,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                  ),
+                  itemBuilder: (context, index) {
+                    final template = calendarTemplates[index];
+                    return _TemplateStoreCard(
+                      template: template,
+                      selected: settings.templateId == template.id,
+                      onApply: template.isAvailable
+                          ? () async {
+                              await ref
+                                  .read(settingsControllerProvider.notifier)
+                                  .setTemplate(template.id, settings);
+                              if (context.mounted) {
+                                Navigator.of(context).pop();
+                              }
+                            }
+                          : null,
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TemplateStoreCard extends StatelessWidget {
+  const _TemplateStoreCard({
+    required this.template,
+    required this.selected,
+    required this.onApply,
+  });
+
+  final CalendarTemplate template;
+  final bool selected;
+  final VoidCallback? onApply;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: selected ? 0.16 : 0.08),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: selected
+              ? template.accentColor
+              : Colors.white.withValues(alpha: 0.1),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        children: <Widget>[
+          SizedBox(
+            width: 134,
+            height: double.infinity,
+            child: _TemplatePreview(template: template),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          template.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      if (template.hasAnimation)
+                        Icon(
+                          Icons.motion_photos_auto_outlined,
+                          color: template.accentColor,
+                          size: 18,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    template.subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.68),
+                    ),
+                  ),
+                  const Spacer(),
+                  Row(
+                    children: <Widget>[
+                      Text(
+                        template.priceLabel,
+                        style: TextStyle(
+                          color: template.accentColor,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const Spacer(),
+                      FilledButton(
+                        onPressed: selected ? null : onApply,
+                        child: Text(
+                          selected
+                              ? '적용 중'
+                              : template.isAvailable
+                              ? '적용'
+                              : '준비 중',
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TemplatePreview extends StatelessWidget {
+  const _TemplatePreview({required this.template});
+
+  final CalendarTemplate template;
+
+  @override
+  Widget build(BuildContext context) {
+    if (template.id == CalendarTemplateId.sunsetField) {
+      return const CustomPaint(
+        painter: _SunsetFieldPainter(progress: 0.18),
+        child: SizedBox.expand(),
+      );
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[
+            template.accentColor.withValues(alpha: 0.72),
+            const Color(0xFF192323),
+          ],
+        ),
+      ),
+      child: Center(
+        child: Icon(
+          template.id == CalendarTemplateId.photoFrame
+              ? Icons.photo_size_select_actual_outlined
+              : Icons.lock_outline,
+          color: Colors.white,
+          size: 34,
+        ),
+      ),
+    );
+  }
+}
+
+class _PhotoPickerSheet extends ConsumerStatefulWidget {
+  const _PhotoPickerSheet();
+
+  @override
+  ConsumerState<_PhotoPickerSheet> createState() => _PhotoPickerSheetState();
+}
+
+class _PhotoPickerSheetState extends ConsumerState<_PhotoPickerSheet> {
+  late Set<String> _selectedIds;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedIds = ref
+        .read(mediaLibraryControllerProvider)
+        .selectedAssetIds
+        .toSet();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mediaState = ref.watch(mediaLibraryControllerProvider);
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.86,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      '캘린더에 채울 사진',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                  ),
+                  Text(
+                    '${_selectedIds.length}장',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.7),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '선택한 사진만 화면 전체에 꽉 차게 슬라이드됩니다.',
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.68)),
+              ),
+              const SizedBox(height: 14),
+              Expanded(
+                child: mediaState.assets.isEmpty
+                    ? const Center(child: Text('먼저 앨범을 선택해주세요.'))
+                    : GridView.builder(
+                        itemCount: mediaState.assets.length,
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 3,
+                              mainAxisSpacing: 6,
+                              crossAxisSpacing: 6,
+                            ),
+                        itemBuilder: (context, index) {
+                          final asset = mediaState.assets[index];
+                          final selected = _selectedIds.contains(asset.id);
+                          return _SelectablePhotoTile(
+                            asset: asset,
+                            selected: selected,
+                            onTap: () {
+                              setState(() {
+                                if (selected) {
+                                  _selectedIds.remove(asset.id);
+                                } else {
+                                  _selectedIds.add(asset.id);
+                                }
+                              });
+                            },
+                          );
+                        },
+                      ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        setState(_selectedIds.clear);
+                      },
+                      icon: const Icon(Icons.select_all_outlined),
+                      label: const Text('앨범 전체 사용'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () async {
+                        await ref
+                            .read(mediaLibraryControllerProvider.notifier)
+                            .applySelectedPhotos(_selectedIds.toList());
+                        if (context.mounted) {
+                          Navigator.of(context).pop();
+                        }
+                      },
+                      icon: const Icon(Icons.wallpaper_outlined),
+                      label: const Text('적용'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SelectablePhotoTile extends ConsumerWidget {
+  const _SelectablePhotoTile({
+    required this.asset,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final AssetEntity asset;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final thumbnail = ref.watch(assetGridThumbnailProvider(asset.id));
+    return Material(
+      color: Colors.white.withValues(alpha: 0.06),
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            thumbnail.when(
+              data: (bytes) {
+                if (bytes == null) {
+                  return const Icon(Icons.broken_image_outlined);
+                }
+                return Image.memory(
+                  bytes,
+                  fit: BoxFit.cover,
+                  filterQuality: FilterQuality.medium,
+                );
+              },
+              loading: () => const Center(
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              error: (_, __) => const Icon(Icons.broken_image_outlined),
+            ),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              decoration: BoxDecoration(
+                border: Border.all(
+                  color: selected
+                      ? const Color(0xFF8FE3CF)
+                      : Colors.transparent,
+                  width: 3,
+                ),
+                color: selected
+                    ? Colors.black.withValues(alpha: 0.18)
+                    : Colors.transparent,
+              ),
+            ),
+            Positioned(
+              right: 6,
+              top: 6,
+              child: AnimatedScale(
+                duration: const Duration(milliseconds: 150),
+                scale: selected ? 1 : 0.82,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? const Color(0xFF8FE3CF)
+                        : Colors.black.withValues(alpha: 0.42),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: Icon(
+                      selected ? Icons.check : Icons.add,
+                      size: 16,
+                      color: selected ? Colors.black : Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CreateEventSheet extends ConsumerStatefulWidget {
+  const _CreateEventSheet();
+
+  @override
+  ConsumerState<_CreateEventSheet> createState() => _CreateEventSheetState();
+}
+
+class _CreateEventSheetState extends ConsumerState<_CreateEventSheet> {
+  final _formKey = GlobalKey<FormState>();
+  final _titleController = TextEditingController();
+  final _noteController = TextEditingController();
+  late DateTime _start;
+  late DateTime _end;
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    _start = DateTime(now.year, now.month, now.day, now.hour + 1);
+    _end = _start.add(const Duration(hours: 1));
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _noteController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final syncState = ref.watch(calendarSyncControllerProvider);
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(20, 4, 20, bottomInset + 20),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('일정 추가', style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _titleController,
+                decoration: const InputDecoration(
+                  labelText: '제목',
+                  prefixIcon: Icon(Icons.title),
+                ),
+                validator: (value) => value == null || value.trim().isEmpty
+                    ? '제목을 입력해주세요.'
+                    : null,
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _noteController,
+                minLines: 2,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: '메모',
+                  prefixIcon: Icon(Icons.notes_outlined),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: _DateTimeButton(
+                      icon: Icons.play_arrow_outlined,
+                      label: '시작',
+                      value: _start,
+                      onTap: () => _pickDateTime(isStart: true),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _DateTimeButton(
+                      icon: Icons.stop_outlined,
+                      label: '종료',
+                      value: _end,
+                      onTap: () => _pickDateTime(isStart: false),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              if (!syncState.isSignedIn || !syncState.hasCalendarAuthorization)
+                Text(
+                  'Google Calendar에 추가하려면 로그인과 일정 권한이 필요합니다. 실패하면 임시 일정으로 보관됩니다.',
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.68)),
+                ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: syncState.isCreating ? null : _submit,
+                  icon: syncState.isCreating
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.add),
+                  label: const Text('Google Calendar에 추가'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickDateTime({required bool isStart}) async {
+    final base = isStart ? _start : _end;
+    final date = await showDatePicker(
+      context: context,
+      initialDate: base,
+      firstDate: DateTime.now().subtract(const Duration(days: 1)),
+      lastDate: DateTime.now().add(const Duration(days: 720)),
+    );
+    if (date == null || !mounted) {
+      return;
+    }
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(base),
+    );
+    if (time == null) {
+      return;
+    }
+    final picked = DateTime(
+      date.year,
+      date.month,
+      date.day,
+      time.hour,
+      time.minute,
+    );
+    setState(() {
+      if (isStart) {
+        _start = picked;
+        if (!_end.isAfter(_start)) {
+          _end = _start.add(const Duration(hours: 1));
+        }
+      } else {
+        _end = picked;
+      }
+    });
+  }
+
+  Future<void> _submit() async {
+    if (_formKey.currentState?.validate() != true) {
+      return;
+    }
+    final draft = CreateCalendarEventDraft(
+      title: _titleController.text,
+      startsAt: _start,
+      endsAt: _end,
+      calendarId: 'primary',
+      note: _noteController.text,
+    );
+    await ref.read(calendarSyncControllerProvider.notifier).createEvent(draft);
+    if (mounted) {
+      Navigator.of(context).pop();
+    }
+  }
+}
+
+class _DateTimeButton extends StatelessWidget {
+  const _DateTimeButton({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final DateTime value;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton.icon(
+      onPressed: onTap,
+      icon: Icon(icon),
+      label: Text(
+        '$label ${DateFormat('M/d HH:mm').format(value)}',
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+  }
+}
+
+class _PermissionPrompt extends StatelessWidget {
+  const _PermissionPrompt({required this.onRequest, required this.onSettings});
+
+  final VoidCallback onRequest;
+  final VoidCallback onSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const Text('사진을 복사하지 않고 선택한 앨범의 식별자만 저장합니다.'),
+        const SizedBox(height: 12),
+        FilledButton.icon(
+          onPressed: onRequest,
+          icon: const Icon(Icons.lock_open_outlined),
+          label: const Text('사진 권한 요청'),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: onSettings,
+          icon: const Icon(Icons.settings_outlined),
+          label: const Text('시스템 설정 열기'),
+        ),
+      ],
+    );
+  }
+}
+
+class BackdropFilterPanel extends StatelessWidget {
+  const BackdropFilterPanel({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0xFF0C1111).withValues(alpha: 0.58),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.22),
+            blurRadius: 24,
+            offset: const Offset(0, 14),
+          ),
+        ],
+      ),
+      child: Padding(padding: padding, child: child),
+    );
+  }
+}
+
+List<CalendarEventSnapshot> _eventsOn(
+  List<CalendarEventSnapshot> events,
+  DateTime day,
+) {
+  return events.where((event) => _isSameDay(event.startsAt, day)).toList();
+}
+
+bool _isSameDay(DateTime a, DateTime b) {
+  return a.year == b.year && a.month == b.month && a.day == b.day;
+}
