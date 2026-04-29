@@ -425,64 +425,138 @@ class _SunsetFieldPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    _drawPaintedSky(canvas, size);
+    _drawSun(canvas, size);
+    _drawClouds(canvas, size);
+    _drawDistantTreeLine(canvas, size);
+    _drawHills(canvas, size);
+    _drawField(canvas, size);
+    _drawFloatingLight(canvas, size);
+    _drawVignette(canvas, size);
+  }
+
+  void _drawPaintedSky(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     final skyPaint = Paint()
       ..shader = const LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: <Color>[
-          Color(0xFF573C8D),
-          Color(0xFFE56D68),
-          Color(0xFFFFC46F),
-          Color(0xFF4F8D5F),
+          Color(0xFF42579B),
+          Color(0xFF8E6BB5),
+          Color(0xFFF08E75),
+          Color(0xFFFFD68D),
+          Color(0xFF7EA566),
         ],
-        stops: <double>[0, 0.42, 0.68, 1],
+        stops: <double>[0, 0.24, 0.5, 0.68, 1],
       ).createShader(rect);
     canvas.drawRect(rect, skyPaint);
 
-    _drawSun(canvas, size);
-    _drawClouds(canvas, size);
-    _drawHills(canvas, size);
-    _drawField(canvas, size);
-    _drawFireflies(canvas, size);
+    final washPaint = Paint()
+      ..strokeWidth = size.height * 0.04
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    for (var i = 0; i < 12; i += 1) {
+      final y = size.height * (0.08 + i * 0.046);
+      final wave = math.sin(progress * math.pi * 2 + i * 0.7) * 8;
+      final path = Path()
+        ..moveTo(-40, y + wave)
+        ..cubicTo(
+          size.width * 0.28,
+          y - 20 - wave,
+          size.width * 0.62,
+          y + 26 + wave,
+          size.width + 40,
+          y - 6,
+        );
+      washPaint.color = Color.lerp(
+        const Color(0xFFFFF2C7).withValues(alpha: 0.16),
+        const Color(0xFF6A5EA8).withValues(alpha: 0.1),
+        i / 11,
+      )!;
+      canvas.drawPath(path, washPaint);
+    }
   }
 
   void _drawSun(Canvas canvas, Size size) {
-    final center = Offset(size.width * 0.76, size.height * 0.34);
-    final radius = size.shortestSide * 0.13;
+    final drift = math.sin(progress * math.pi * 2) * size.width * 0.012;
+    final center = Offset(size.width * 0.72 + drift, size.height * 0.34);
+    final radius = size.shortestSide * 0.145;
     final glowPaint = Paint()
       ..shader = RadialGradient(
         colors: <Color>[
-          const Color(0xFFFFF1A8).withValues(alpha: 0.72),
-          const Color(0xFFFFA35E).withValues(alpha: 0.24),
+          const Color(0xFFFFF4B8).withValues(alpha: 0.78),
+          const Color(0xFFFFB66D).withValues(alpha: 0.28),
           Colors.transparent,
         ],
-      ).createShader(Rect.fromCircle(center: center, radius: radius * 3));
-    canvas.drawCircle(center, radius * 3, glowPaint);
-    canvas.drawCircle(center, radius, Paint()..color = const Color(0xFFFFE088));
+      ).createShader(Rect.fromCircle(center: center, radius: radius * 3.6));
+    canvas.drawCircle(center, radius * 3.6, glowPaint);
+    canvas.drawCircle(center, radius, Paint()..color = const Color(0xFFFFDF82));
+    canvas.drawCircle(
+      center.translate(-radius * 0.28, -radius * 0.18),
+      radius * 0.36,
+      Paint()..color = const Color(0xFFFFF3B2).withValues(alpha: 0.38),
+    );
   }
 
   void _drawClouds(Canvas canvas, Size size) {
-    final cloudPaint = Paint()..color = Colors.white.withValues(alpha: 0.22);
-    for (var i = 0; i < 4; i += 1) {
-      final baseX = ((progress + i * 0.27) % 1.0) * (size.width + 220) - 140;
-      final y = size.height * (0.16 + i * 0.065);
-      final scale = 0.7 + i * 0.12;
-      final path = Path()
-        ..addOval(Rect.fromCircle(center: Offset(baseX, y), radius: 34 * scale))
-        ..addOval(
-          Rect.fromCircle(
-            center: Offset(baseX + 42 * scale, y - 10 * scale),
-            radius: 44 * scale,
-          ),
+    for (var i = 0; i < 5; i += 1) {
+      final baseX =
+          ((progress * (0.22 + i * 0.035) + i * 0.23) % 1.0) *
+              (size.width + 260) -
+          150;
+      final y = size.height * (0.12 + i * 0.06);
+      final scale = 0.72 + i * 0.1;
+      final cloudPath = Path()
+        ..moveTo(baseX - 32 * scale, y + 18 * scale)
+        ..cubicTo(
+          baseX - 6 * scale,
+          y - 20 * scale,
+          baseX + 38 * scale,
+          y - 24 * scale,
+          baseX + 66 * scale,
+          y + 8 * scale,
         )
-        ..addOval(
-          Rect.fromCircle(
-            center: Offset(baseX + 92 * scale, y),
-            radius: 32 * scale,
-          ),
-        );
-      canvas.drawPath(path, cloudPaint);
+        ..cubicTo(
+          baseX + 102 * scale,
+          y - 16 * scale,
+          baseX + 150 * scale,
+          y + 3 * scale,
+          baseX + 168 * scale,
+          y + 28 * scale,
+        )
+        ..cubicTo(
+          baseX + 104 * scale,
+          y + 38 * scale,
+          baseX + 34 * scale,
+          y + 42 * scale,
+          baseX - 32 * scale,
+          y + 18 * scale,
+        )
+        ..close();
+      canvas.drawPath(
+        cloudPath,
+        Paint()..color = Colors.white.withValues(alpha: 0.18 - i * 0.012),
+      );
+      canvas.drawPath(
+        cloudPath.shift(Offset(0, 6 * scale)),
+        Paint()..color = const Color(0xFFFFC59A).withValues(alpha: 0.08),
+      );
+    }
+  }
+
+  void _drawDistantTreeLine(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFF456B51).withValues(alpha: 0.7);
+    final baseY = size.height * 0.61;
+    for (var i = 0; i < 28; i += 1) {
+      final x = i * size.width / 27;
+      final height = size.height * (0.035 + (i % 5) * 0.008);
+      final path = Path()
+        ..moveTo(x - 18, baseY + 16)
+        ..quadraticBezierTo(x, baseY - height, x + 18, baseY + 16)
+        ..close();
+      canvas.drawPath(path, paint);
     }
   }
 
@@ -504,7 +578,11 @@ class _SunsetFieldPainter extends CustomPainter {
       ..lineTo(size.width, size.height)
       ..lineTo(0, size.height)
       ..close();
-    canvas.drawPath(farHill, Paint()..color = const Color(0xFF497752));
+    canvas.drawPath(farHill, Paint()..color = const Color(0xFF6D935D));
+    canvas.drawPath(
+      farHill.shift(const Offset(0, 8)),
+      Paint()..color = const Color(0xFFFFC772).withValues(alpha: 0.08),
+    );
 
     final nearHill = Path()
       ..moveTo(0, size.height * 0.76)
@@ -523,7 +601,7 @@ class _SunsetFieldPainter extends CustomPainter {
       ..lineTo(size.width, size.height)
       ..lineTo(0, size.height)
       ..close();
-    canvas.drawPath(nearHill, Paint()..color = const Color(0xFF315E3E));
+    canvas.drawPath(nearHill, Paint()..color = const Color(0xFF3F7444));
   }
 
   void _drawField(Canvas canvas, Size size) {
@@ -532,7 +610,12 @@ class _SunsetFieldPainter extends CustomPainter {
           const LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: <Color>[Color(0xFF4B8C43), Color(0xFF173A28)],
+            colors: <Color>[
+              Color(0xFF7AA348),
+              Color(0xFF426F35),
+              Color(0xFF183822),
+            ],
+            stops: <double>[0, 0.48, 1],
           ).createShader(
             Rect.fromLTWH(
               0,
@@ -547,33 +630,96 @@ class _SunsetFieldPainter extends CustomPainter {
     );
 
     final bladePaint = Paint()
-      ..color = const Color(0xFFB7D96A).withValues(alpha: 0.45)
+      ..color = const Color(0xFFE4D773).withValues(alpha: 0.5)
       ..strokeWidth = 1.2
       ..strokeCap = StrokeCap.round;
-    final rows = 8;
+    final shadowPaint = Paint()
+      ..color = const Color(0xFF1A3925).withValues(alpha: 0.38)
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round;
+    final rows = 11;
     for (var row = 0; row < rows; row += 1) {
-      final y = size.height * (0.72 + row * 0.035);
-      final step = 18.0 + row * 3;
-      final sway = math.sin(progress * math.pi * 2 + row) * (5 + row);
+      final y = size.height * (0.7 + row * 0.029);
+      final step = 14.0 + row * 2.5;
+      final sway = math.sin(progress * math.pi * 2 + row * 0.55) * (4 + row);
       for (var x = -20.0; x < size.width + 20; x += step) {
-        canvas.drawLine(
-          Offset(x, y + row * 6),
-          Offset(x + sway, y - 18 - row * 1.8),
-          bladePaint,
-        );
+        final tip = Offset(x + sway, y - 16 - row * 1.9);
+        final root = Offset(x, y + row * 6);
+        canvas.drawLine(root.translate(2, 3), tip.translate(2, 3), shadowPaint);
+        canvas.drawLine(root, tip, bladePaint);
       }
+    }
+
+    final pathPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[
+          const Color(0xFFFFD98E).withValues(alpha: 0.2),
+          Colors.transparent,
+        ],
+      ).createShader(Offset.zero & size);
+    final path = Path()
+      ..moveTo(size.width * 0.46, size.height)
+      ..cubicTo(
+        size.width * 0.49,
+        size.height * 0.88,
+        size.width * 0.54,
+        size.height * 0.78,
+        size.width * 0.59,
+        size.height * 0.68,
+      )
+      ..cubicTo(
+        size.width * 0.53,
+        size.height * 0.77,
+        size.width * 0.48,
+        size.height * 0.88,
+        size.width * 0.38,
+        size.height,
+      )
+      ..close();
+    canvas.drawPath(path, pathPaint);
+  }
+
+  void _drawFloatingLight(Canvas canvas, Size size) {
+    for (var i = 0; i < 34; i += 1) {
+      final phase = progress * math.pi * 2 + i * 1.33;
+      final x = (i * 67 % size.width) + math.sin(phase) * 22;
+      final y = size.height * (0.48 + (i % 8) * 0.055) + math.cos(phase) * 12;
+      final radius = 0.8 + math.sin(phase).abs() * 1.6;
+      final paint = Paint()
+        ..shader =
+            RadialGradient(
+              colors: <Color>[
+                const Color(0xFFFFF8B8).withValues(alpha: 0.62),
+                Colors.transparent,
+              ],
+            ).createShader(
+              Rect.fromCircle(center: Offset(x, y), radius: radius * 5),
+            );
+      canvas.drawCircle(Offset(x, y), radius * 5, paint);
+      canvas.drawCircle(
+        Offset(x, y),
+        radius,
+        Paint()..color = const Color(0xFFFFF7B0).withValues(alpha: 0.55),
+      );
     }
   }
 
-  void _drawFireflies(Canvas canvas, Size size) {
+  void _drawVignette(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
     final paint = Paint()
-      ..color = const Color(0xFFFFF3A5).withValues(alpha: 0.5);
-    for (var i = 0; i < 18; i += 1) {
-      final phase = progress * math.pi * 2 + i * 1.7;
-      final x = (i * 73 % size.width) + math.sin(phase) * 18;
-      final y = size.height * (0.55 + (i % 6) * 0.055) + math.cos(phase) * 10;
-      canvas.drawCircle(Offset(x, y), 1.5 + math.sin(phase).abs(), paint);
-    }
+      ..shader = RadialGradient(
+        center: const Alignment(0.08, -0.12),
+        radius: 1.2,
+        colors: <Color>[
+          Colors.transparent,
+          const Color(0xFF2B2240).withValues(alpha: 0.22),
+          Colors.black.withValues(alpha: 0.35),
+        ],
+        stops: const <double>[0, 0.72, 1],
+      ).createShader(rect);
+    canvas.drawRect(rect, paint);
   }
 
   @override

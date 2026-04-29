@@ -35,7 +35,7 @@ const List<CalendarTemplate> calendarTemplates = <CalendarTemplate>[
   CalendarTemplate(
     id: CalendarTemplateId.sunsetField,
     name: 'Sunset Field',
-    subtitle: '노을, 들판, 흐르는 구름이 있는 2D 애니메이션 캘린더',
+    subtitle: '손그림 애니메이션 감성의 노을, 들판, 흐르는 구름 템플릿',
     priceLabel: '₩2,900',
     accentColor: Color(0xFFFFB36B),
     isAvailable: true,
