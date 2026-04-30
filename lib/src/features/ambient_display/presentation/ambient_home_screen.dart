@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -6,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:video_player/video_player.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../ambient_display/domain/ambient_settings.dart';
@@ -347,6 +349,11 @@ class _PhotoBackdrop extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final template = calendarTemplateById(templateId);
+    if (template.videoAssetPath != null) {
+      return _VideoTemplateBackdrop(template: template);
+    }
+
     if (templateId == CalendarTemplateId.sunsetField) {
       return const _SunsetFieldTemplateBackdrop();
     }
@@ -376,6 +383,121 @@ class _PhotoBackdrop extends ConsumerWidget {
   }
 }
 
+class _VideoTemplateBackdrop extends StatelessWidget {
+  const _VideoTemplateBackdrop({required this.template});
+
+  final CalendarTemplate template;
+
+  @override
+  Widget build(BuildContext context) {
+    final videoAssetPath = template.videoAssetPath;
+    if (videoAssetPath == null) {
+      return const _FallbackBackdrop(isLoading: false);
+    }
+
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(videoAssetPath),
+      tween: Tween<double>(begin: 1, end: 1.055),
+      duration: const Duration(seconds: 18),
+      curve: Curves.easeInOut,
+      builder: (context, scale, child) {
+        return Transform.scale(scale: scale, child: child);
+      },
+      child: _VideoAssetPlayer(
+        assetPath: videoAssetPath,
+        fallback: const _FallbackBackdrop(isLoading: false),
+      ),
+    );
+  }
+}
+
+class _VideoAssetPlayer extends StatefulWidget {
+  const _VideoAssetPlayer({required this.assetPath, required this.fallback});
+
+  final String assetPath;
+  final Widget fallback;
+
+  @override
+  State<_VideoAssetPlayer> createState() => _VideoAssetPlayerState();
+}
+
+class _VideoAssetPlayerState extends State<_VideoAssetPlayer> {
+  late VideoPlayerController _controller;
+  late Future<void> _initializeVideo;
+  Object? _loadError;
+
+  @override
+  void initState() {
+    super.initState();
+    _createController();
+  }
+
+  @override
+  void didUpdateWidget(_VideoAssetPlayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.assetPath != widget.assetPath) {
+      _controller.dispose();
+      _createController();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _createController() {
+    _loadError = null;
+    _controller = VideoPlayerController.asset(widget.assetPath);
+    _initializeVideo = _controller
+        .initialize()
+        .then((_) async {
+          await _controller.setLooping(true);
+          await _controller.setVolume(0);
+          await _controller.play();
+        })
+        .catchError((Object error) {
+          if (mounted) {
+            setState(() => _loadError = error);
+          }
+        });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loadError != null) {
+      return widget.fallback;
+    }
+
+    return FutureBuilder<void>(
+      future: _initializeVideo,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done ||
+            !_controller.value.isInitialized) {
+          return widget.fallback;
+        }
+
+        final videoSize = _controller.value.size;
+        if (videoSize.width <= 0 || videoSize.height <= 0) {
+          return widget.fallback;
+        }
+
+        return ClipRect(
+          child: FittedBox(
+            fit: BoxFit.cover,
+            child: SizedBox(
+              width: videoSize.width,
+              height: videoSize.height,
+              child: VideoPlayer(_controller),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _SunsetFieldTemplateBackdrop extends StatefulWidget {
   const _SunsetFieldTemplateBackdrop();
 
@@ -394,8 +516,8 @@ class _SunsetFieldTemplateBackdropState
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 18),
-    )..repeat();
+      duration: const Duration(seconds: 24),
+    )..repeat(reverse: true);
   }
 
   @override
@@ -406,14 +528,34 @@ class _SunsetFieldTemplateBackdropState
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, _) {
-        return CustomPaint(
-          painter: _SunsetFieldPainter(progress: _controller.value),
-          child: const SizedBox.expand(),
-        );
-      },
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            return CustomPaint(
+              painter: _SunsetFieldPainter(progress: _controller.value),
+              child: const SizedBox.expand(),
+            );
+          },
+        ),
+        const _AmbientScrim(),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: const Alignment(0.0, -0.3),
+              radius: 1.2,
+              colors: [
+                Colors.orange.withValues(alpha: 0.1),
+                Colors.purple.withValues(alpha: 0.05),
+                Colors.black.withValues(alpha: 0.2),
+              ],
+              stops: const [0.0, 0.6, 1.0],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1120,13 +1262,14 @@ class _CalendarDayTile extends StatelessWidget {
       duration: const Duration(milliseconds: 180),
       decoration: BoxDecoration(
         color: isToday
-            ? const Color(0xFF8FE3CF).withValues(alpha: 0.24)
-            : Colors.white.withValues(alpha: isCurrentMonth ? 0.08 : 0.03),
-        borderRadius: BorderRadius.circular(8),
+            ? const Color(0xFF8FE3CF).withValues(alpha: 0.15)
+            : Colors.white.withValues(alpha: isCurrentMonth ? 0.05 : 0.02),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: isToday
-              ? const Color(0xFF8FE3CF)
-              : Colors.white.withValues(alpha: 0.07),
+              ? const Color(0xFF8FE3CF).withValues(alpha: 0.5)
+              : Colors.white.withValues(alpha: 0.1),
+          width: isToday ? 2 : 1,
         ),
       ),
       padding: const EdgeInsets.all(7),
@@ -1486,7 +1629,7 @@ class _TemplateStoreSheet extends ConsumerWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                '유료 템플릿을 모아두는 공간입니다. 지금은 Sunset Field를 먼저 적용할 수 있습니다.',
+                'MP4 템플릿을 상품처럼 둘러보고 바로 배경으로 적용할 수 있습니다.',
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.68)),
               ),
               const SizedBox(height: 16),
@@ -1647,13 +1790,51 @@ class _TemplatePreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (template.id == CalendarTemplateId.sunsetField) {
-      return const CustomPaint(
-        painter: _SunsetFieldPainter(progress: 0.18),
-        child: SizedBox.expand(),
+    final videoAssetPath = template.videoAssetPath;
+    if (videoAssetPath != null) {
+      return Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          _VideoAssetPlayer(
+            assetPath: videoAssetPath,
+            fallback: _TemplatePreviewFallback(template: template),
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: <Color>[
+                  Colors.transparent,
+                  Colors.black.withValues(alpha: 0.32),
+                ],
+              ),
+            ),
+          ),
+          Positioned(
+            right: 10,
+            bottom: 10,
+            child: Icon(
+              Icons.motion_photos_auto_outlined,
+              color: template.accentColor,
+              size: 22,
+            ),
+          ),
+        ],
       );
     }
 
+    return _TemplatePreviewFallback(template: template);
+  }
+}
+
+class _TemplatePreviewFallback extends StatelessWidget {
+  const _TemplatePreviewFallback({required this.template});
+
+  final CalendarTemplate template;
+
+  @override
+  Widget build(BuildContext context) {
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -2117,20 +2298,26 @@ class BackdropFilterPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: const Color(0xFF0C1111).withValues(alpha: 0.58),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.22),
-            blurRadius: 24,
-            offset: const Offset(0, 14),
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: const Color(0xFF0C1111).withValues(alpha: 0.45),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.3),
+                blurRadius: 32,
+                offset: const Offset(0, 16),
+              ),
+            ],
           ),
-        ],
+          child: Padding(padding: padding, child: child),
+        ),
       ),
-      child: Padding(padding: padding, child: child),
     );
   }
 }
