@@ -54,4 +54,8 @@ class SettingsController extends StateNotifier<AsyncValue<AmbientSettings>> {
   Future<void> setKeepScreenAwake(bool value, AmbientSettings current) {
     return update(current.copyWith(keepScreenAwake: value));
   }
+
+  Future<void> setShowMemories(bool value, AmbientSettings current) {
+    return update(current.copyWith(showMemories: value));
+  }
 }

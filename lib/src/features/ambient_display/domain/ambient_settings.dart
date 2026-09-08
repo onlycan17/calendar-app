@@ -8,6 +8,7 @@ class AmbientSettings {
     required this.slideIntervalSeconds,
     required this.use24HourClock,
     required this.keepScreenAwake,
+    this.showMemories = true,
   });
 
   const AmbientSettings.defaults()
@@ -15,13 +16,15 @@ class AmbientSettings {
       templateId = CalendarTemplateId.photoFrame,
       slideIntervalSeconds = 18,
       use24HourClock = true,
-      keepScreenAwake = true;
+      keepScreenAwake = true,
+      showMemories = true;
 
   final DisplayMode displayMode;
   final CalendarTemplateId templateId;
   final int slideIntervalSeconds;
   final bool use24HourClock;
   final bool keepScreenAwake;
+  final bool showMemories;
 
   AmbientSettings copyWith({
     DisplayMode? displayMode,
@@ -29,6 +32,7 @@ class AmbientSettings {
     int? slideIntervalSeconds,
     bool? use24HourClock,
     bool? keepScreenAwake,
+    bool? showMemories,
   }) {
     return AmbientSettings(
       displayMode: displayMode ?? this.displayMode,
@@ -36,6 +40,7 @@ class AmbientSettings {
       slideIntervalSeconds: slideIntervalSeconds ?? this.slideIntervalSeconds,
       use24HourClock: use24HourClock ?? this.use24HourClock,
       keepScreenAwake: keepScreenAwake ?? this.keepScreenAwake,
+      showMemories: showMemories ?? this.showMemories,
     );
   }
 }

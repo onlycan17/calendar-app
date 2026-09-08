@@ -1175,6 +1175,21 @@ class $SettingsEntriesTable extends SettingsEntries
       'CHECK ("keep_screen_awake" IN (0, 1))',
     ),
   );
+  static const VerificationMeta _showMemoriesMeta = const VerificationMeta(
+    'showMemories',
+  );
+  @override
+  late final GeneratedColumn<bool> showMemories = GeneratedColumn<bool>(
+    'show_memories',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("show_memories" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -1183,6 +1198,7 @@ class $SettingsEntriesTable extends SettingsEntries
     slideIntervalSeconds,
     use24HourClock,
     keepScreenAwake,
+    showMemories,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -1249,6 +1265,15 @@ class $SettingsEntriesTable extends SettingsEntries
     } else if (isInserting) {
       context.missing(_keepScreenAwakeMeta);
     }
+    if (data.containsKey('show_memories')) {
+      context.handle(
+        _showMemoriesMeta,
+        showMemories.isAcceptableOrUnknown(
+          data['show_memories']!,
+          _showMemoriesMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -1282,6 +1307,10 @@ class $SettingsEntriesTable extends SettingsEntries
         DriftSqlType.bool,
         data['${effectivePrefix}keep_screen_awake'],
       )!,
+      showMemories: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}show_memories'],
+      )!,
     );
   }
 
@@ -1298,6 +1327,7 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
   final int slideIntervalSeconds;
   final bool use24HourClock;
   final bool keepScreenAwake;
+  final bool showMemories;
   const SettingsEntry({
     required this.id,
     required this.displayMode,
@@ -1305,6 +1335,7 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
     required this.slideIntervalSeconds,
     required this.use24HourClock,
     required this.keepScreenAwake,
+    required this.showMemories,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -1315,6 +1346,7 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
     map['slide_interval_seconds'] = Variable<int>(slideIntervalSeconds);
     map['use24_hour_clock'] = Variable<bool>(use24HourClock);
     map['keep_screen_awake'] = Variable<bool>(keepScreenAwake);
+    map['show_memories'] = Variable<bool>(showMemories);
     return map;
   }
 
@@ -1326,6 +1358,7 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
       slideIntervalSeconds: Value(slideIntervalSeconds),
       use24HourClock: Value(use24HourClock),
       keepScreenAwake: Value(keepScreenAwake),
+      showMemories: Value(showMemories),
     );
   }
 
@@ -1343,6 +1376,7 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
       ),
       use24HourClock: serializer.fromJson<bool>(json['use24HourClock']),
       keepScreenAwake: serializer.fromJson<bool>(json['keepScreenAwake']),
+      showMemories: serializer.fromJson<bool>(json['showMemories']),
     );
   }
   @override
@@ -1355,6 +1389,7 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
       'slideIntervalSeconds': serializer.toJson<int>(slideIntervalSeconds),
       'use24HourClock': serializer.toJson<bool>(use24HourClock),
       'keepScreenAwake': serializer.toJson<bool>(keepScreenAwake),
+      'showMemories': serializer.toJson<bool>(showMemories),
     };
   }
 
@@ -1365,6 +1400,7 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
     int? slideIntervalSeconds,
     bool? use24HourClock,
     bool? keepScreenAwake,
+    bool? showMemories,
   }) => SettingsEntry(
     id: id ?? this.id,
     displayMode: displayMode ?? this.displayMode,
@@ -1372,6 +1408,7 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
     slideIntervalSeconds: slideIntervalSeconds ?? this.slideIntervalSeconds,
     use24HourClock: use24HourClock ?? this.use24HourClock,
     keepScreenAwake: keepScreenAwake ?? this.keepScreenAwake,
+    showMemories: showMemories ?? this.showMemories,
   );
   SettingsEntry copyWithCompanion(SettingsEntriesCompanion data) {
     return SettingsEntry(
@@ -1391,6 +1428,9 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
       keepScreenAwake: data.keepScreenAwake.present
           ? data.keepScreenAwake.value
           : this.keepScreenAwake,
+      showMemories: data.showMemories.present
+          ? data.showMemories.value
+          : this.showMemories,
     );
   }
 
@@ -1402,7 +1442,8 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
           ..write('templateId: $templateId, ')
           ..write('slideIntervalSeconds: $slideIntervalSeconds, ')
           ..write('use24HourClock: $use24HourClock, ')
-          ..write('keepScreenAwake: $keepScreenAwake')
+          ..write('keepScreenAwake: $keepScreenAwake, ')
+          ..write('showMemories: $showMemories')
           ..write(')'))
         .toString();
   }
@@ -1415,6 +1456,7 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
     slideIntervalSeconds,
     use24HourClock,
     keepScreenAwake,
+    showMemories,
   );
   @override
   bool operator ==(Object other) =>
@@ -1425,7 +1467,8 @@ class SettingsEntry extends DataClass implements Insertable<SettingsEntry> {
           other.templateId == this.templateId &&
           other.slideIntervalSeconds == this.slideIntervalSeconds &&
           other.use24HourClock == this.use24HourClock &&
-          other.keepScreenAwake == this.keepScreenAwake);
+          other.keepScreenAwake == this.keepScreenAwake &&
+          other.showMemories == this.showMemories);
 }
 
 class SettingsEntriesCompanion extends UpdateCompanion<SettingsEntry> {
@@ -1435,6 +1478,7 @@ class SettingsEntriesCompanion extends UpdateCompanion<SettingsEntry> {
   final Value<int> slideIntervalSeconds;
   final Value<bool> use24HourClock;
   final Value<bool> keepScreenAwake;
+  final Value<bool> showMemories;
   const SettingsEntriesCompanion({
     this.id = const Value.absent(),
     this.displayMode = const Value.absent(),
@@ -1442,6 +1486,7 @@ class SettingsEntriesCompanion extends UpdateCompanion<SettingsEntry> {
     this.slideIntervalSeconds = const Value.absent(),
     this.use24HourClock = const Value.absent(),
     this.keepScreenAwake = const Value.absent(),
+    this.showMemories = const Value.absent(),
   });
   SettingsEntriesCompanion.insert({
     this.id = const Value.absent(),
@@ -1450,6 +1495,7 @@ class SettingsEntriesCompanion extends UpdateCompanion<SettingsEntry> {
     required int slideIntervalSeconds,
     required bool use24HourClock,
     required bool keepScreenAwake,
+    this.showMemories = const Value.absent(),
   }) : displayMode = Value(displayMode),
        slideIntervalSeconds = Value(slideIntervalSeconds),
        use24HourClock = Value(use24HourClock),
@@ -1461,6 +1507,7 @@ class SettingsEntriesCompanion extends UpdateCompanion<SettingsEntry> {
     Expression<int>? slideIntervalSeconds,
     Expression<bool>? use24HourClock,
     Expression<bool>? keepScreenAwake,
+    Expression<bool>? showMemories,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -1470,6 +1517,7 @@ class SettingsEntriesCompanion extends UpdateCompanion<SettingsEntry> {
         'slide_interval_seconds': slideIntervalSeconds,
       if (use24HourClock != null) 'use24_hour_clock': use24HourClock,
       if (keepScreenAwake != null) 'keep_screen_awake': keepScreenAwake,
+      if (showMemories != null) 'show_memories': showMemories,
     });
   }
 
@@ -1480,6 +1528,7 @@ class SettingsEntriesCompanion extends UpdateCompanion<SettingsEntry> {
     Value<int>? slideIntervalSeconds,
     Value<bool>? use24HourClock,
     Value<bool>? keepScreenAwake,
+    Value<bool>? showMemories,
   }) {
     return SettingsEntriesCompanion(
       id: id ?? this.id,
@@ -1488,6 +1537,7 @@ class SettingsEntriesCompanion extends UpdateCompanion<SettingsEntry> {
       slideIntervalSeconds: slideIntervalSeconds ?? this.slideIntervalSeconds,
       use24HourClock: use24HourClock ?? this.use24HourClock,
       keepScreenAwake: keepScreenAwake ?? this.keepScreenAwake,
+      showMemories: showMemories ?? this.showMemories,
     );
   }
 
@@ -1512,6 +1562,9 @@ class SettingsEntriesCompanion extends UpdateCompanion<SettingsEntry> {
     if (keepScreenAwake.present) {
       map['keep_screen_awake'] = Variable<bool>(keepScreenAwake.value);
     }
+    if (showMemories.present) {
+      map['show_memories'] = Variable<bool>(showMemories.value);
+    }
     return map;
   }
 
@@ -1523,7 +1576,8 @@ class SettingsEntriesCompanion extends UpdateCompanion<SettingsEntry> {
           ..write('templateId: $templateId, ')
           ..write('slideIntervalSeconds: $slideIntervalSeconds, ')
           ..write('use24HourClock: $use24HourClock, ')
-          ..write('keepScreenAwake: $keepScreenAwake')
+          ..write('keepScreenAwake: $keepScreenAwake, ')
+          ..write('showMemories: $showMemories')
           ..write(')'))
         .toString();
   }
@@ -2717,6 +2771,7 @@ typedef $$SettingsEntriesTableCreateCompanionBuilder =
       required int slideIntervalSeconds,
       required bool use24HourClock,
       required bool keepScreenAwake,
+      Value<bool> showMemories,
     });
 typedef $$SettingsEntriesTableUpdateCompanionBuilder =
     SettingsEntriesCompanion Function({
@@ -2726,6 +2781,7 @@ typedef $$SettingsEntriesTableUpdateCompanionBuilder =
       Value<int> slideIntervalSeconds,
       Value<bool> use24HourClock,
       Value<bool> keepScreenAwake,
+      Value<bool> showMemories,
     });
 
 class $$SettingsEntriesTableFilterComposer
@@ -2764,6 +2820,11 @@ class $$SettingsEntriesTableFilterComposer
 
   ColumnFilters<bool> get keepScreenAwake => $composableBuilder(
     column: $table.keepScreenAwake,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get showMemories => $composableBuilder(
+    column: $table.showMemories,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -2806,6 +2867,11 @@ class $$SettingsEntriesTableOrderingComposer
     column: $table.keepScreenAwake,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<bool> get showMemories => $composableBuilder(
+    column: $table.showMemories,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$SettingsEntriesTableAnnotationComposer
@@ -2842,6 +2908,11 @@ class $$SettingsEntriesTableAnnotationComposer
 
   GeneratedColumn<bool> get keepScreenAwake => $composableBuilder(
     column: $table.keepScreenAwake,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get showMemories => $composableBuilder(
+    column: $table.showMemories,
     builder: (column) => column,
   );
 }
@@ -2885,6 +2956,7 @@ class $$SettingsEntriesTableTableManager
                 Value<int> slideIntervalSeconds = const Value.absent(),
                 Value<bool> use24HourClock = const Value.absent(),
                 Value<bool> keepScreenAwake = const Value.absent(),
+                Value<bool> showMemories = const Value.absent(),
               }) => SettingsEntriesCompanion(
                 id: id,
                 displayMode: displayMode,
@@ -2892,6 +2964,7 @@ class $$SettingsEntriesTableTableManager
                 slideIntervalSeconds: slideIntervalSeconds,
                 use24HourClock: use24HourClock,
                 keepScreenAwake: keepScreenAwake,
+                showMemories: showMemories,
               ),
           createCompanionCallback:
               ({
@@ -2901,6 +2974,7 @@ class $$SettingsEntriesTableTableManager
                 required int slideIntervalSeconds,
                 required bool use24HourClock,
                 required bool keepScreenAwake,
+                Value<bool> showMemories = const Value.absent(),
               }) => SettingsEntriesCompanion.insert(
                 id: id,
                 displayMode: displayMode,
@@ -2908,6 +2982,7 @@ class $$SettingsEntriesTableTableManager
                 slideIntervalSeconds: slideIntervalSeconds,
                 use24HourClock: use24HourClock,
                 keepScreenAwake: keepScreenAwake,
+                showMemories: showMemories,
               ),
           withReferenceMapper: (p0) => p0
               .map((e) => (e.readTable(table), BaseReferences(db, table, e)))

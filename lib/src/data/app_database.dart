@@ -50,6 +50,7 @@ class SettingsEntries extends Table {
   IntColumn get slideIntervalSeconds => integer()();
   BoolColumn get use24HourClock => boolean()();
   BoolColumn get keepScreenAwake => boolean()();
+  BoolColumn get showMemories => boolean().withDefault(const Constant(true))();
 
   @override
   Set<Column<Object>>? get primaryKey => <Column<Object>>{id};
@@ -80,7 +81,7 @@ class AppDatabase extends _$AppDatabase {
     : super(executor ?? driftDatabase(name: 'living_calendar'));
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -91,6 +92,9 @@ class AppDatabase extends _$AppDatabase {
       }
       if (from < 3) {
         await migrator.addColumn(settingsEntries, settingsEntries.templateId);
+      }
+      if (from < 4) {
+        await migrator.addColumn(settingsEntries, settingsEntries.showMemories);
       }
     },
   );
@@ -183,6 +187,22 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
+  Future<void> deleteEventCacheEntry(String id) {
+    return (delete(
+      eventCacheEntries,
+    )..where((event) => event.id.equals(id))).go();
+  }
+
+  Future<void> deleteFailedDrafts(CreateCalendarEventDraft draft) {
+    return (delete(failedEventDraftEntries)..where(
+          (row) =>
+              row.title.equals(draft.title.trim()) &
+              row.startsAt.equals(draft.startsAt) &
+              row.endsAt.equals(draft.endsAt),
+        ))
+        .go();
+  }
+
   Stream<AmbientSettings> watchSettings() {
     return (select(settingsEntries)..limit(1)).watchSingleOrNull().map((row) {
       if (row == null) {
@@ -200,6 +220,7 @@ class AppDatabase extends _$AppDatabase {
         slideIntervalSeconds: row.slideIntervalSeconds,
         use24HourClock: row.use24HourClock,
         keepScreenAwake: row.keepScreenAwake,
+        showMemories: row.showMemories,
       );
     });
   }
@@ -213,6 +234,7 @@ class AppDatabase extends _$AppDatabase {
         slideIntervalSeconds: settings.slideIntervalSeconds,
         use24HourClock: settings.use24HourClock,
         keepScreenAwake: settings.keepScreenAwake,
+        showMemories: Value(settings.showMemories),
       ),
     );
   }

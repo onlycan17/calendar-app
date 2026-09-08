@@ -148,3 +148,65 @@ final FutureProviderFamily<Uint8List?, String> assetThumbnailProvider =
         quality: 92,
       );
     });
+
+const int memoryYearsBack = 3;
+const int memoryMaxPerYear = 12;
+const int memoryMaxTotal = 36;
+
+final RegExp _memoryDateKeyPattern = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+
+List<(DateTime, DateTime)> memoryDateRanges(
+  DateTime today, {
+  int yearsBack = memoryYearsBack,
+}) {
+  return List<(DateTime, DateTime)>.generate(yearsBack, (int i) {
+    final int year = today.year - i - 1;
+    final int lastDayOfMonth = DateTime(year, today.month + 1, 0).day;
+    final int day = today.day > lastDayOfMonth ? lastDayOfMonth : today.day;
+    return (
+      DateTime(year, today.month, day),
+      DateTime(year, today.month, day, 23, 59, 59, 999),
+    );
+  });
+}
+
+final FutureProviderFamily<List<AssetEntity>, String> memoryAssetsProvider =
+    FutureProvider.family<List<AssetEntity>, String>((ref, dateKey) async {
+      if (!_memoryDateKeyPattern.hasMatch(dateKey)) {
+        return const <AssetEntity>[];
+      }
+      final DateTime today = DateTime.parse(dateKey);
+      final List<AssetEntity> memories = <AssetEntity>[];
+      for (final (DateTime, DateTime) range in memoryDateRanges(today)) {
+        try {
+          final List<AssetEntity> found = await PhotoManager.getAssetListRange(
+            start: 0,
+            end: memoryMaxPerYear,
+            type: RequestType.image,
+            filterOption: FilterOptionGroup(
+              createTimeCond: DateTimeCond(min: range.$1, max: range.$2),
+              orders: <OrderOption>[
+                const OrderOption(type: OrderOptionType.createDate),
+              ],
+            ),
+          );
+          memories.addAll(found);
+        } catch (_) {
+          // Skip a year whose query failed; remaining years still show.
+        }
+        if (memories.length >= memoryMaxTotal) {
+          break;
+        }
+      }
+      final List<AssetEntity> unique = <String, AssetEntity>{
+        for (final AssetEntity asset in memories) asset.id: asset,
+      }.values.toList(growable: false);
+      unique.sort(
+        (AssetEntity a, AssetEntity b) =>
+            (b.createDateTime).compareTo(a.createDateTime),
+      );
+      if (unique.length > memoryMaxTotal) {
+        return unique.sublist(0, memoryMaxTotal);
+      }
+      return unique;
+    });

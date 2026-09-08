@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/calendar/v3.dart' as calendar;
 
+import '../../../core/google_oauth.dart';
 import '../../../data/app_database.dart';
 import '../../../data/database_provider.dart';
 import '../domain/calendar_models.dart';
@@ -93,7 +94,8 @@ class CalendarSyncController extends StateNotifier<CalendarSyncState> {
     _initialized = true;
     state = state.copyWith(isInitializing: true);
     try {
-      await _signIn.initialize();
+      // Android requires the web OAuth client id as serverClientId.
+      await _signIn.initialize(serverClientId: googleServerClientId);
       _authSubscription = _signIn.authenticationEvents.listen(
         _handleAuthEvent,
         onError: (Object error, StackTrace stackTrace) {
@@ -120,6 +122,7 @@ class CalendarSyncController extends StateNotifier<CalendarSyncState> {
       final account = await _signIn.authenticate(scopeHint: calendarScopes);
       await _setUser(account);
     } catch (error) {
+      debugPrint('Google sign-in failed: $error');
       state = state.copyWith(
         isInitializing: false,
         message: '로그인이 취소되었거나 실패했습니다.',
@@ -146,6 +149,7 @@ class CalendarSyncController extends StateNotifier<CalendarSyncState> {
       state = state.copyWith(hasCalendarAuthorization: true, message: null);
       await syncEvents();
     } catch (error) {
+      debugPrint('Google calendar scope authorization failed: $error');
       state = state.copyWith(
         hasCalendarAuthorization: false,
         message: '일정 접근 권한이 필요합니다.',
@@ -182,11 +186,88 @@ class CalendarSyncController extends StateNotifier<CalendarSyncState> {
       await _database.replaceSyncedEvents(events);
       state = state.copyWith(isSyncing: false, message: 'Google 일정 동기화 완료');
     } catch (error) {
+      debugPrint('Google calendar sync failed: $error');
       state = state.copyWith(isSyncing: false, message: '오프라인 캐시를 표시 중입니다.');
     }
   }
 
-  Future<void> createEvent(CreateCalendarEventDraft draft) async {
+  /// Returns true when the draft reached Google Calendar successfully.
+  Future<bool> createEvent(CreateCalendarEventDraft draft) async {
+    if (!draft.isValid) {
+      state = state.copyWith(message: '제목과 종료 시간을 확인해주세요.');
+      return false;
+    }
+    state = state.copyWith(isCreating: true, message: null);
+    try {
+      await _insertDraftRemotely(draft);
+      await syncEvents();
+      state = state.copyWith(isCreating: false, message: '일정이 추가되었습니다.');
+      return true;
+    } catch (error) {
+      debugPrint('Google event creation failed: $error');
+      await _database.cachePendingDraft(draft);
+      await _database.rememberFailedDraft(draft, error);
+      state = state.copyWith(
+        isCreating: false,
+        message: '추가에 실패해 임시 일정으로 보관했습니다.',
+      );
+      return false;
+    }
+  }
+
+  Future<void> _insertDraftRemotely(CreateCalendarEventDraft draft) async {
+    final api = await _calendarApi();
+    await api.events.insert(
+      calendar.Event(
+        summary: draft.title.trim(),
+        description: draft.note?.trim().isEmpty == true ? null : draft.note,
+        start: calendar.EventDateTime(dateTime: draft.startsAt),
+        end: calendar.EventDateTime(dateTime: draft.endsAt),
+      ),
+      draft.calendarId,
+      sendUpdates: 'none',
+    );
+  }
+
+  /// Resends a locally cached pending event. On success the pending cache
+  /// entry and its failure record are removed; on failure they are kept
+  /// (no duplicate pending rows are created).
+  Future<void> retryPendingEvent(CalendarEventSnapshot event) async {
+    final CreateCalendarEventDraft draft = CreateCalendarEventDraft(
+      title: event.title,
+      startsAt: event.startsAt,
+      endsAt: event.endsAt,
+      calendarId: event.calendarId,
+    );
+    if (!draft.isValid) {
+      state = state.copyWith(message: '제목과 종료 시간을 확인해주세요.');
+      return;
+    }
+    state = state.copyWith(isCreating: true, message: null);
+    try {
+      await _insertDraftRemotely(draft);
+      await _database.deleteEventCacheEntry(event.id);
+      await _database.deleteFailedDrafts(draft);
+      await syncEvents();
+      state = state.copyWith(
+        isCreating: false,
+        message: '임시 일정을 Google 캘린더에 보냈습니다.',
+      );
+    } catch (error) {
+      debugPrint('Pending event retry failed: $error');
+      state = state.copyWith(
+        isCreating: false,
+        message: '아직 보낼 수 없습니다. 임시 일정을 유지합니다.',
+      );
+    }
+  }
+
+  /// Updates a synced Google event in place. The original description is
+  /// fetched first so an omitted note does not wipe it.
+  Future<void> updateEvent(
+    CalendarEventSnapshot original,
+    CreateCalendarEventDraft draft,
+  ) async {
     if (!draft.isValid) {
       state = state.copyWith(message: '제목과 종료 시간을 확인해주세요.');
       return;
@@ -194,24 +275,50 @@ class CalendarSyncController extends StateNotifier<CalendarSyncState> {
     state = state.copyWith(isCreating: true, message: null);
     try {
       final api = await _calendarApi();
-      await api.events.insert(
+      final calendar.Event existing = await api.events.get(
+        draft.calendarId,
+        original.id,
+      );
+      await api.events.update(
         calendar.Event(
           summary: draft.title.trim(),
-          description: draft.note?.trim().isEmpty == true ? null : draft.note,
+          description: draft.note ?? existing.description,
           start: calendar.EventDateTime(dateTime: draft.startsAt),
           end: calendar.EventDateTime(dateTime: draft.endsAt),
         ),
         draft.calendarId,
+        original.id,
         sendUpdates: 'none',
       );
       await syncEvents();
-      state = state.copyWith(isCreating: false, message: '일정이 추가되었습니다.');
+      state = state.copyWith(isCreating: false, message: '일정이 수정되었습니다.');
     } catch (error) {
-      await _database.cachePendingDraft(draft);
-      await _database.rememberFailedDraft(draft, error);
+      debugPrint('Google event update failed: $error');
       state = state.copyWith(
         isCreating: false,
-        message: '추가에 실패해 임시 일정으로 보관했습니다.',
+        message: '일정 수정에 실패했습니다. 연결 상태를 확인해주세요.',
+      );
+    }
+  }
+
+  /// Deletes a synced Google event, or just the local row for pending ones.
+  Future<void> deleteEvent(CalendarEventSnapshot event) async {
+    if (event.isPending) {
+      await _database.deleteEventCacheEntry(event.id);
+      state = state.copyWith(message: '임시 일정을 삭제했습니다.');
+      return;
+    }
+    state = state.copyWith(isCreating: true, message: null);
+    try {
+      final api = await _calendarApi();
+      await api.events.delete(event.calendarId, event.id, sendUpdates: 'none');
+      await syncEvents();
+      state = state.copyWith(isCreating: false, message: '일정이 삭제되었습니다.');
+    } catch (error) {
+      debugPrint('Google event deletion failed: $error');
+      state = state.copyWith(
+        isCreating: false,
+        message: '일정 삭제에 실패했습니다. 연결 상태를 확인해주세요.',
       );
     }
   }
